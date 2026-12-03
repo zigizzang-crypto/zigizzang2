@@ -185,7 +185,7 @@ tr.cb-teal td.cn,tr.cb-teal td.cname,tr.cb-teal td.camt{background:#0a5050!impor
 <div class="lo" id="lo"><div class="spinner"></div><div style="font-size:14px;color:var(--text-dim)">불러오는 중...</div></div>
 <div class="saving" id="saving"><div class="mini-sp"></div>저장</div>
 
-<div class="edit-notice" id="editNotice" style="display:none">✏️ 편집 중 — <b>저장완료</b> 버튼을 눌러야 반영됩니다</div>
+<div class="edit-notice" id="editNotice" style="display:none">✏️ 편집 중 — <b>저장완료</b> 버튼을 눌러야 반영됩니다 <span style="opacity:.6">(v8.3)</span></div>
 <div class="tw" id="tw"><table><thead><tr id="hr"></tr></thead><tbody id="tb"></tbody></table></div>
 <div class="mw" id="mw">
   <div class="memo-wrap">
@@ -285,7 +285,7 @@ var NAME_COLORS=[
 
 var SCRIPT_URL='';
 var D={months:[],clients:[],memos:[]};
-var MODE='view',EDIT=null,DEL_IDX=-1,CMONTH='',editClients=[];
+var MODE='view',EDIT=null,DEL_IDX=-1,CMONTH='',editClients=[],EDIT_BASE=[];
 var COLOR_IDX=-1,tmpCell='',tmpName='';
 
 function loadUrl(){try{SCRIPT_URL=localStorage.getItem('script_url')||'';}catch(e){}}
@@ -328,7 +328,34 @@ function apiCall(params,onOk,onErr){
   document.head.appendChild(sc);
 }
 function apiGet(ok,err){apiCall({action:'getAllData'},ok,err);}
-function apiPost(p,ok,err){apiCall(p,ok,err);}
+// v8.3: 주소가 길면(거래처 전체 저장 등) 구글 서버가 거부하므로 본문에 담아 보냄
+function apiQs(params){
+  return Object.keys(params).map(function(k){
+    var v=params[k];
+    if(v!==null&&typeof v==='object')v=JSON.stringify(v);
+    return encodeURIComponent(k)+'='+encodeURIComponent(String(v));
+  }).join('&');
+}
+function apiPostLong(params,onOk,onErr){
+  showSaving();
+  var done=false,ctl=null;
+  try{ctl=new AbortController();}catch(e){}
+  var timer=setTimeout(function(){if(ctl)ctl.abort();fin(null,new Error('timeout'));},120000);
+  function fin(d,err){
+    if(done)return;done=true;clearTimeout(timer);hideSaving();
+    if(err){if(onErr)onErr(err);}else if(onOk)onOk(d);
+  }
+  var opt={method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8'},body:apiQs(params)};
+  if(ctl)opt.signal=ctl.signal;
+  fetch(SCRIPT_URL,opt).then(function(r){return r.text();}).then(function(t){
+    var d=null;try{d=JSON.parse(t);}catch(e){}
+    if(d)fin(d);else fin(null,new Error('bad response'));
+  }).catch(function(e){fin(null,e);});
+}
+function apiPost(p,ok,err){
+  if(SCRIPT_URL.length+apiQs(p).length>6000)apiPostLong(p,ok,function(e){toast('통신 오류','err');if(err)err(e);});
+  else apiCall(p,ok,err);
+}
 
 function showSaving(){document.getElementById('saving').classList.add('show');}
 function hideSaving(){document.getElementById('saving').classList.remove('show');}
@@ -367,7 +394,7 @@ function updateBB(){
   var bb=document.getElementById('bb');
   if(MODE==='edit'){
     bb.className='bb show';
-    bb.innerHTML='<button class="bc" onclick="cancelEdit()">✕ 취소</button><button class="ba" onclick="openAdd()">➕ 추가</button><button class="bv" onclick="saveAllEdits()">✔ 저장완료</button>';
+    bb.innerHTML=window._editSaveBusy?'<button class="bv" disabled style="flex:1;opacity:.7">⏳ 저장 중… (화면을 닫지 마세요)</button>':'<button class="bc" onclick="cancelEdit()">✕ 취소</button><button class="ba" onclick="openAdd()">➕ 추가</button><button class="bv" onclick="saveAllEdits()">✔ 저장완료</button>';
   }else{bb.className='bb';bb.innerHTML='';}
 }
 
@@ -450,7 +477,12 @@ function updateBadges(){
   document.getElementById('badges').innerHTML='<span class="badge badge-p">'+cnt+'개</span><span class="badge badge-t">'+amt+'만</span>';
 }
 function setMode(m,btn){
-  if(m==='edit')editClients=JSON.parse(JSON.stringify(D.clients));else editClients=[];
+  if(window._editSaveBusy){toast('저장 중입니다. 잠시만 기다려 주세요','warn');return;}
+  if(m==='edit'){
+    editClients=JSON.parse(JSON.stringify(D.clients));
+    editClients.forEach(function(c,i){c._o=i;});
+    EDIT_BASE=D.clients.map(function(c){return c.name;});
+  }else editClients=[];
   MODE=m;
   document.querySelectorAll('.mtab').forEach(function(b){b.classList.remove('active');});
   if(btn)btn.classList.add('active');
@@ -467,11 +499,67 @@ function setMode(m,btn){
     render();
   }
 }
-function cancelEdit(){editClients=[];MODE='view';document.querySelectorAll('.mtab').forEach(function(b){b.classList.remove('active');});document.getElementById('tabView').classList.add('active');render();}
+function cancelEdit(){if(window._editSaveBusy)return;editClients=[];MODE='view';document.querySelectorAll('.mtab').forEach(function(b){b.classList.remove('active');});document.getElementById('tabView').classList.add('active');render();}
+// v8.3 편집 저장
+// 1) 저장 직전에 시트의 최신 자료를 다시 받음 (편집 중 자동입금된 날짜를 지우지 않기 위해)
+// 2) 이름·금액·순서·추가·삭제만 반영하고 입금 날짜·메모·색은 최신 자료 그대로 사용
+// 3) 주소 대신 본문에 담아 보냄 (길이 제한 없음)
+// 4) 저장 후 다시 읽어서 실제로 바뀌었는지 확인
+function editFinish(){
+  editClients=[];EDIT_BASE=[];MODE='view';
+  document.querySelectorAll('.mtab').forEach(function(b){b.classList.remove('active');});document.getElementById('tabView').classList.add('active');
+}
+function editSaveFail(msg){
+  window._editSaveBusy=false;updateBB();
+  toast(msg,'err');
+}
+function applyFresh(r){
+  D.months=r.months;D.clients=r.clients;if(r.memos)D.memos=r.memos;
+  try{localStorage.setItem('imgdata',JSON.stringify({months:D.months,clients:D.clients,memos:D.memos}));}catch(e){}
+}
+function sameClients(a,b){
+  if(!a||!b||a.length!==b.length)return false;
+  for(var i=0;i<a.length;i++){if(String(a[i].name).trim()!==String(b[i].name).trim()||Number(a[i].amount||0)!==Number(b[i].amount||0))return false;}
+  return true;
+}
 function saveAllEdits(){
-  capInputs();D.clients=JSON.parse(JSON.stringify(editClients));editClients=[];MODE='view';
-  document.querySelectorAll('.mtab').forEach(function(b){b.classList.remove('active');});document.getElementById('tabView').classList.add('active');render();
-  apiPost({action:'saveAllClients',clients:D.clients},function(){toast('저장 완료 ✓');});
+  if(window._editSaveBusy)return;
+  capInputs();
+  var edited=JSON.parse(JSON.stringify(editClients)),base=EDIT_BASE.slice();
+  var changed=edited.length!==base.length;
+  if(!changed)edited.forEach(function(c,i){
+    if(c._o!==i||c.name!==base[i]||Number(c.amount||0)!==Number((D.clients[i]||{}).amount||0))changed=true;
+  });
+  if(!changed){editFinish();render();toast('바뀐 내용이 없습니다');return;}
+  window._editSaveBusy=true;updateBB();
+  apiGet(function(r){
+    if(!r||!r.success){editSaveFail('최신 자료를 못 불러와 저장하지 않았습니다');return;}
+    var seen={},dup=false;(r.months||[]).forEach(function(m){if(seen[m])dup=true;seen[m]=1;});
+    if(dup){editSaveFail('구글 쪽 코드가 옛 버전이라 저장을 멈췄습니다 (같은 달이 두 번 있어 작년 기록이 지워질 수 있음)');return;}
+    var fresh=r.clients||[],moved=fresh.length!==base.length;
+    if(!moved)for(var i=0;i<base.length;i++){if(String(fresh[i].name).trim()!==String(base[i]).trim()){moved=true;break;}}
+    if(moved){
+      applyFresh(r);editFinish();render();window._editSaveBusy=false;updateBB();
+      toast('편집 중에 거래처 목록이 바뀌었습니다. 다시 편집해 주세요','err');return;
+    }
+    var out=edited.map(function(c){
+      if(typeof c._o==='number'&&fresh[c._o]){
+        var f=fresh[c._o];
+        return {name:c.name,amount:Number(c.amount||0),memo:f.memo||'',payments:f.payments||{},cellColor:f.cellColor||'',nameColor:f.nameColor||''};
+      }
+      return {name:c.name,amount:Number(c.amount||0),memo:'',payments:{},cellColor:'',nameColor:''};
+    });
+    function verify(serverMsg){
+      apiGet(function(v){
+        window._editSaveBusy=false;
+        if(v&&v.success&&sameClients(v.clients,out)){applyFresh(v);editFinish();render();toast('저장 완료 ✓');}
+        else{updateBB();toast('저장되지 않았습니다'+(serverMsg?' ('+serverMsg+')':'')+'. 다시 눌러 주세요','err');}
+      },function(){window._editSaveBusy=false;updateBB();toast('저장 확인 실패. 동기화 버튼으로 확인해 주세요','warn');});
+    }
+    apiPostLong({action:'saveAllClients',clients:out},function(res){
+      verify(res&&!res.success?(res.error||res.message||'서버 오류'):'');
+    },function(){verify('');});
+  },function(){editSaveFail('최신 자료를 못 불러와 저장하지 않았습니다');});
 }
 function moveToPos(fi,np){capInputs();var to=parseInt(np)-1;if(to===fi)return;var item=editClients.splice(fi,1)[0];editClients.splice(to,0,item);renderEditBody();}
 
