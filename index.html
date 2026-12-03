@@ -714,7 +714,37 @@ loadUrl();
 if(SCRIPT_URL){loadAll();}else{document.getElementById('lo').classList.add('hide');document.getElementById('urlScreen').style.display='flex';}
 </script>
 <script>
-  if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js');
+/* 서비스워커 자동 업데이트: 홈화면 앱을 다시 열 때마다 최신 버전 확인 */
+(function(){
+  if(!('serviceWorker' in navigator))return;
+  var hadController=!!navigator.serviceWorker.controller;
+  var _swRefreshing=false;
+  function canUpdate(){
+    try{ if(MODE==='edit')return false; }catch(e){}
+    if(window._editSaveBusy)return false;
+    return true;
+  }
+  navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).then(function(reg){
+    window._swReg=reg;
+    try{reg.update();}catch(e){}
+    document.addEventListener('visibilitychange',function(){
+      if(document.visibilityState!=='visible')return;
+      if(!canUpdate())return;
+      try{reg.update();}catch(e){}
+    });
+    window.addEventListener('online',function(){
+      if(!canUpdate())return;
+      try{reg.update();}catch(e){}
+    });
+  }).catch(function(){});
+  navigator.serviceWorker.addEventListener('controllerchange',function(){
+    if(_swRefreshing)return;
+    _swRefreshing=true;
+    if(!hadController)return;      // 첫 등록 때는 새로고침하지 않음
+    if(!canUpdate())return;        // 편집 중에는 새로고침하지 않음
+    location.reload();
+  });
+})();
 </script>
 </body>
 </html>
