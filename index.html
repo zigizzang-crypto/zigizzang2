@@ -167,9 +167,10 @@ tr.cb-teal td.cn,tr.cb-teal td.cname,tr.cb-teal td.camt{background:#0a5050!impor
 .lo.hide{display:none}
 .spinner{width:32px;height:32px;border:3px solid var(--border);border-top-color:var(--green);border-radius:50%;animation:sp .8s linear infinite}
 @keyframes sp{to{transform:rotate(360deg)}}
-.saving{position:fixed;top:6px;right:8px;z-index:400;background:var(--surface);border:1px solid var(--green);color:var(--green);padding:3px 8px;border-radius:6px;font-size:10px;font-weight:700;display:none;align-items:center;gap:4px}
-.saving.show{display:flex}
-.saving .mini-sp{width:10px;height:10px;border:2px solid var(--border);border-top-color:var(--green);border-radius:50%;animation:sp .6s linear infinite}
+/* 저장 표시: '거래처' 헤더 옆 인라인 (헤더를 다시 그려도 그대로 유지됨) */
+.saving-inline{display:none;align-items:center;gap:4px;margin-left:6px;background:var(--surface);border:1px solid var(--green);color:var(--green);padding:1px 6px;border-radius:5px;font-size:10px;font-weight:700;vertical-align:middle;line-height:1.3}
+body.is-saving .saving-inline{display:inline-flex}
+.saving-inline .mini-sp{width:9px;height:9px;border:2px solid var(--border);border-top-color:var(--green);border-radius:50%;animation:sp .6s linear infinite;flex-shrink:0}
 
 </style>
 </head>
@@ -183,9 +184,8 @@ tr.cb-teal td.cn,tr.cb-teal td.cname,tr.cb-teal td.camt{background:#0a5050!impor
 </div>
 
 <div class="lo" id="lo"><div class="spinner"></div><div style="font-size:14px;color:var(--text-dim)">불러오는 중...</div></div>
-<div class="saving" id="saving"><div class="mini-sp"></div>저장</div>
 
-<div class="edit-notice" id="editNotice" style="display:none">✏️ 편집 중 — <b>저장완료</b> 버튼을 눌러야 반영됩니다 <span style="opacity:.6">(v8.3)</span></div>
+<div class="edit-notice" id="editNotice" style="display:none">✏️ 편집 중 — <b>저장완료</b> 버튼을 눌러야 반영됩니다 <span style="opacity:.6">(v8.4)</span></div>
 <div class="tw" id="tw"><table><thead><tr id="hr"></tr></thead><tbody id="tb"></tbody></table></div>
 <div class="mw" id="mw">
   <div class="memo-wrap">
@@ -357,8 +357,9 @@ function apiPost(p,ok,err){
   else apiCall(p,ok,err);
 }
 
-function showSaving(){document.getElementById('saving').classList.add('show');}
-function hideSaving(){document.getElementById('saving').classList.remove('show');}
+function showSaving(){document.body.classList.add('is-saving');}
+function hideSaving(){document.body.classList.remove('is-saving');}
+function persistCache(){try{localStorage.setItem('imgdata',JSON.stringify({months:D.months,clients:D.clients,memos:D.memos}));}catch(e){}}
 function escH(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
 function escA(s){return String(s).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/'/g,'&#39;').replace(/</g,'&lt;');}
 function detectMonth(){
@@ -399,7 +400,7 @@ function updateBB(){
 }
 
 function renderHead(){
-  var h='<th class="sk cn">'+(MODE==='edit'?'순':'#')+'</th><th class="sk cname">거래처</th><th class="sk camt">금액</th>';
+  var h='<th class="sk cn">'+(MODE==='edit'?'순':'#')+'</th><th class="sk cname">거래처<span class="saving-inline"><span class="mini-sp"></span>저장</span></th><th class="sk camt">금액</th>';
   if(MODE==='view'){
     D.months.forEach(function(m){
       var uc=unpaidCnt(m);
@@ -504,7 +505,7 @@ function cancelEdit(){if(window._editSaveBusy)return;editClients=[];MODE='view';
 // 1) 저장 직전에 시트의 최신 자료를 다시 받음 (편집 중 자동입금된 날짜를 지우지 않기 위해)
 // 2) 이름·금액·순서·추가·삭제만 반영하고 입금 날짜·메모·색은 최신 자료 그대로 사용
 // 3) 주소 대신 본문에 담아 보냄 (길이 제한 없음)
-// 4) 저장 후 다시 읽어서 실제로 바뀌었는지 확인
+// 4) 저장 응답이 success:true면 다시 읽지 않고 바로 끝냄 (v8.4, 응답이 애매할 때만 다시 읽어 확인)
 function editFinish(){
   editClients=[];EDIT_BASE=[];MODE='view';
   document.querySelectorAll('.mtab').forEach(function(b){b.classList.remove('active');});document.getElementById('tabView').classList.add('active');
@@ -556,8 +557,14 @@ function saveAllEdits(){
         else{updateBB();toast('저장되지 않았습니다'+(serverMsg?' ('+serverMsg+')':'')+'. 다시 눌러 주세요','err');}
       },function(){window._editSaveBusy=false;updateBB();toast('저장 확인 실패. 동기화 버튼으로 확인해 주세요','warn');});
     }
+    // v8.4: 서버가 success:true로 확답하면 다시 읽기(apiGet) 없이 바로 끝냄 → 편집 저장 시간 단축
+    // 응답이 애매하면(오류·CORS·불확실) 예전처럼 다시 읽어 실제 반영을 확인
     apiPostLong({action:'saveAllClients',clients:out},function(res){
-      verify(res&&!res.success?(res.error||res.message||'서버 오류'):'');
+      if(res&&res.success){
+        window._editSaveBusy=false;
+        if(res.months&&res.clients){applyFresh(res);editFinish();render();toast('저장 완료 ✓');}
+        else{D.clients=out;persistCache();editFinish();render();toast('저장 완료 ✓');}
+      }else verify(res?(res.error||res.message||'서버 오류'):'');
     },function(){verify('');});
   },function(){editSaveFail('최신 자료를 못 불러와 저장하지 않았습니다');});
 }
@@ -570,9 +577,9 @@ function openDate(idx,month){
   for(var i=0;i<8;i++){var d=new Date(today);d.setDate(d.getDate()-i);var lb=i===0?'오늘':i===1?'어제':i+'일전';var vl=(d.getMonth()+1)+'/'+d.getDate();btns+='<button class="qn" onclick="quickSave(\''+vl+'\')"><span class="ql">'+lb+'</span>'+vl+'</button>';}
   document.getElementById('dQb').innerHTML=btns;document.getElementById('dIn').value=today.toISOString().split('T')[0];showMo('dMo');
 }
-function quickSave(v){if(!EDIT)return;var idx=EDIT.idx,m=EDIT.month,c=D.clients[idx];if(!c.payments)c.payments={};c.payments[m]=v;render();closeAll();toast(c.name+' → '+v);apiPost({action:'savePayment',idx:idx,month:m,value:v},function(r){if(!r||!r.success){toast('저장 실패 - 동기화 후 확인','err');}});}
+function quickSave(v){if(!EDIT)return;var idx=EDIT.idx,m=EDIT.month,c=D.clients[idx];if(!c.payments)c.payments={};c.payments[m]=v;render();persistCache();closeAll();toast(c.name+' → '+v);apiPost({action:'savePayment',idx:idx,month:m,value:v},function(r){if(!r||!r.success){toast('저장 실패 - 동기화 후 확인','err');}});}
 function saveDate(){if(!EDIT)return;var iso=document.getElementById('dIn').value;if(!iso)return;var d=new Date(iso+'T00:00:00');quickSave((d.getMonth()+1)+'/'+d.getDate());}
-function clrDate(){if(!EDIT)return;var idx=EDIT.idx,m=EDIT.month,c=D.clients[idx];if(c.payments)delete c.payments[m];render();closeAll();toast(c.name+' '+monthLabel(m)+' 삭제');apiPost({action:'savePayment',idx:idx,month:m,value:''},function(r){if(!r||!r.success){toast('삭제 실패 - 동기화 후 확인','err');}});}
+function clrDate(){if(!EDIT)return;var idx=EDIT.idx,m=EDIT.month,c=D.clients[idx];if(c.payments)delete c.payments[m];render();persistCache();closeAll();toast(c.name+' '+monthLabel(m)+' 삭제');apiPost({action:'savePayment',idx:idx,month:m,value:''},function(r){if(!r||!r.success){toast('삭제 실패 - 동기화 후 확인','err');}});}
 
 function openAdd(){document.getElementById('aName').value='';document.getElementById('aAmt').value='';showMo('aMo');setTimeout(function(){document.getElementById('aName').focus();},300);}
 function addCl(){
@@ -580,10 +587,10 @@ function addCl(){
   if(!name){toast('거래처명 입력','warn');return;}
   var nc={name:name,amount:amt,payments:{},special:false};
   if(MODE==='edit'){editClients.push(nc);renderEditBody();closeAll();toast(name+' 추가(미저장)','warn');return;}
-  D.clients.push(nc);render();closeAll();toast(name+' 추가됨');apiPost({action:'addClient',name:name,amount:amt});
+  D.clients.push(nc);render();persistCache();closeAll();toast(name+' 추가됨');apiPost({action:'addClient',name:name,amount:amt});
 }
 function askDel(idx){DEL_IDX=idx;var c=MODE==='edit'?editClients[idx]:D.clients[idx];document.getElementById('xNam').textContent=c.name;document.getElementById('xSub').textContent=MODE==='edit'?'저장완료 전까지 실제 삭제 안됨':'모든 입금 기록 삭제됨';showMo('xMo');}
-function doDel(){var idx=DEL_IDX;if(idx<0)return;if(MODE==='edit'){var n=editClients[idx].name;editClients.splice(idx,1);renderEditBody();closeAll();toast(n+' 삭제(미저장)','warn');return;}var c=D.clients[idx];D.clients.splice(idx,1);render();closeAll();toast(c.name+' 삭제');apiPost({action:'deleteClient',idx:idx});}
+function doDel(){var idx=DEL_IDX;if(idx<0)return;if(MODE==='edit'){var n=editClients[idx].name;editClients.splice(idx,1);renderEditBody();closeAll();toast(n+' 삭제(미저장)','warn');return;}var c=D.clients[idx];D.clients.splice(idx,1);render();persistCache();closeAll();toast(c.name+' 삭제');apiPost({action:'deleteClient',idx:idx});}
 
 function addMonthPrompt(){
   // 화면에 마지막으로 보이는 월의 다음 달을 기본값으로 제안
@@ -633,8 +640,7 @@ function saveColor(){
   D.clients[COLOR_IDX].cellColor=tmpCell;
   D.clients[COLOR_IDX].nameColor=tmpName;
   D.clients[COLOR_IDX].memo=newMemo;
-  closeAll();render();
-  try{localStorage.setItem('imgdata',JSON.stringify({months:D.months,clients:D.clients,memos:D.memos}));}catch(e){}
+  closeAll();render();persistCache();
   apiPost({action:'saveClientColor',idx:COLOR_IDX,cellColor:tmpCell,nameColor:tmpName});
   apiPost({action:'saveClientMemo',idx:COLOR_IDX,memo:newMemo},function(r){
     if(r&&r.success)toast('저장되었습니다');else toast('메모 저장 오류 - 확인 필요','err');
